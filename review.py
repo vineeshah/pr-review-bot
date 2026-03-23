@@ -176,10 +176,17 @@ def process_review(repo: str, pr_number: int, installation_id: int):
         prompt = f"""
 You are a senior software engineer reviewing a pull request.
 
-Review the following git diff for bugs, security issues, or bad practices.
+Focus on critical issues only: security vulnerabilities, bugs that could cause runtime errors, and significant code smells. Ignore minor style issues and nitpicks.
+
+If you find multiple related issues in the same file, combine them into a single comment and reference all relevant line numbers (e.g., "SQL injection at line 10 (also at lines 15, 20)").
+
+Assign a priority to each comment:
+
+- HIGH: Security vulnerabilities (SQL injection, XSS, unsafe deserialization, hardcoded secrets, weak crypto)
+- MEDIUM: Bugs that could cause crashes, data loss, or incorrect behavior
+- LOW: Code quality improvements, minor issues
 
 File: {filename}
-
 Diff:
 {patch}
 
@@ -188,8 +195,9 @@ Return JSON in this format:
 {{
   "comments": [
     {{
-      "line": <line number>,
-      "message": "<review comment>"
+      "line": <line number of first occurrence>,
+      "priority": "high" | "medium" | "low",
+      "message": "<concise review comment. If covering multiple lines, mention them in parentheses>"
     }}
   ]
 }}
@@ -216,7 +224,8 @@ If there are no issues, return:
                 comments.append({
                     "path": filename,
                     "line": c["line"],
-                    "body": c["message"]
+                    "body": c["message"],
+                    "priority": c.get("priority", "medium")  # Default to medium if not specified
                 })
 
         except Exception as e:
@@ -233,6 +242,21 @@ If there are no issues, return:
     except Exception as e:
         print(f"Failed to fetch PR data: {e}")
         return
+
+    # -------------------------
+    # Limit comments to max 5, prioritising by severity
+    # -------------------------
+
+    MAX_COMMENTS = 5
+    if len(comments) > MAX_COMMENTS:
+        # Define priority order (higher number = higher priority)
+        priority_order = {'high': 3, 'medium': 2, 'low': 1}
+        # Sort by priority descending, then by original order (implicitly preserved for equal priority)
+        comments.sort(key=lambda x: priority_order.get(x.get('priority', 'medium'), 1), reverse=True)
+        # Keep only top MAX_COMMENTS
+        original_count = len(comments)
+        comments = comments[:MAX_COMMENTS]
+        print(f"Truncated {original_count} comments to {MAX_COMMENTS} based on priority")
 
     # -------------------------
     # Post comments to PR
